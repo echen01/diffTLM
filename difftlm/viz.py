@@ -27,6 +27,7 @@ def save_tract_visualizations(
     window_seconds: float,
     fps: int = 25,
     max_frames: int = 300,
+    save_png: bool = True,
 ):
     """Save an area heatmap and an MP4 with tube, spectrograms, and fitted audio.
 
@@ -72,25 +73,25 @@ def save_tract_visualizations(
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    times = np.arange(len(areas)) * hop_seconds + window_seconds / 2
-
-    fig = Figure(figsize=(8, 4), layout="constrained")
-    FigureCanvasAgg(fig)
-    ax = fig.subplots()
-    heatmap = ax.imshow(
-        areas.T,
-        origin="lower",
-        aspect="auto",
-        interpolation="nearest",
-        extent=(times[0] - hop_seconds / 2, times[-1] + hop_seconds / 2, 0, length_cm),
-        vmin=0,
-        vmax=max(float(areas.max()), 1e-6),
-        cmap="viridis",
-    )
-    ax.set(xlabel="Time (s)", ylabel="Position: glottis → lips (cm)", title="Fitted tube area")
-    fig.colorbar(heatmap, ax=ax, label="Cross-sectional area (cm²)")
-    fig.savefig(output / "tube_geometry.png", dpi=150)
-    fig.clear()
+    if save_png:
+        times = np.arange(len(areas)) * hop_seconds + window_seconds / 2
+        fig = Figure(figsize=(8, 4), layout="constrained")
+        FigureCanvasAgg(fig)
+        ax = fig.subplots()
+        heatmap = ax.imshow(
+            areas.T,
+            origin="lower",
+            aspect="auto",
+            interpolation="nearest",
+            extent=(times[0] - hop_seconds / 2, times[-1] + hop_seconds / 2, 0, length_cm),
+            vmin=0,
+            vmax=max(float(areas.max()), 1e-6),
+            cmap="viridis",
+        )
+        ax.set(xlabel="Time (s)", ylabel="Position: glottis → lips (cm)", title="Fitted tube area")
+        fig.colorbar(heatmap, ax=ax, label="Cross-sectional area (cm²)")
+        fig.savefig(output / "tube_geometry.png", dpi=150)
+        fig.clear()
 
     radii = np.sqrt(areas / np.pi)
     # Connect the radii directly, as in the reference tube visualization.

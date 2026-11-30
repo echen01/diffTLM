@@ -30,7 +30,7 @@ from tqdm import tqdm
 import tyro
 
 from .tract import TransmissionLineSimulator, SimulatorOptions
-from .encoder import ConvEncoder
+from .cnn import ConvEncoder
 from .fields import FourierNet, MultiResolutionGrid, RFFMLP, Grid
 from .glottis import lf_pulse
 from .loss import MultiResolutionSTFTLoss

@@ -54,6 +54,20 @@ uv run python -m difftlm.jax.fit_sample \
 
 `--duration` selects the first N seconds; omit it to use the full recording.
 
+### Autoencoding speech to vocal-tract geometry (JAX)
+
+Reconstruct an utterance and predict its vocal-tract area trajectory directly in a single forward pass with the pretrained English autoencoder ([`emc348/difftlm`](https://huggingface.co/emc348/difftlm)):
+
+```bash
+uv run python -m difftlm.jax.infer_autoencoder \
+    --path assets/jude.wav \
+    --output outputs/jude_autoencoder
+```
+
+The checkpoint (`difftlm-english.safetensors`) is downloaded automatically from Hugging Face Hub on first run and cached locally. You can also place it at `weights/difftlm-english.safetensors` or pass a local path with `--checkpoint`.
+
+The script estimates the base glottal excitation with SwiftF0, encodes the audio in 3-second chunks with `Wav2VecVocalEncoder`, and synthesizes the waveform through the JAX vocal-tract simulator. 
+
 ### Reconstructing MRI from speech (PyTorch)
 
 Reconstruct a midsagittal MRI video from speech using the pretrained StyleGAN2 checkpoint ([`emc348/usc-span-stylegan2`](https://huggingface.co/emc348/usc-span-stylegan2)):
@@ -90,7 +104,7 @@ Learning rate and area scale are the two most important parameters to scale when
 
 
 ### To Dos
-- [ ] Upload autoencoder weights and code
+- [x] Upload autoencoder weights and code
 
 
 ### Citation
