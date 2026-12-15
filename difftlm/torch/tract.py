@@ -67,24 +67,30 @@ class TransmissionLineSimulatorVowel:
     def detect_constriction(Ai, threshold=0.2):
         return Ai < threshold
 
-    def _transfer_matrices(self, uin, Ai, L):
-        """Build the transfer matrix for each tube section and the lip impedance."""
-        if uin.ndim != 1 or uin.numel() == 0 or Ai.shape != (self.N + 1,):
-            raise ValueError("expected a nonempty 1-D input and N + 1 positive areas")
+    def _transfer_elements(self, uin, Ai, L):
+        """Build symmetric T-section entries (k00==k11, k01, k10) in [N+1, ..., F] and lip impedance."""
+        if (
+            uin.ndim not in (1, 2)
+            or uin.shape[-1] == 0
+            or Ai.shape != (*uin.shape[:-1], self.N + 1)
+        ):
+            raise ValueError("expected a nonempty 1-D or 2-D input and matching (..., N + 1) areas")
+
+        Ai_t = Ai.transpose(0, 1) if Ai.ndim == 2 else Ai
 
         rho = self.opt.rho
         mu = self.opt.mu
         c = self.opt.c
 
-        circumference = torch.sqrt(Ai / math.pi) * 2 * math.pi
+        circumference = torch.sqrt(Ai_t / math.pi) * 2 * math.pi
         li = L / self.N
         Sa = circumference * li  # Wall surface area of each section
 
         # Tube and wall elements, Eq. (1) of Birkholz & Jackel (2004)
         # -------------------------------------
-        Li = rho * li / (2 * Ai)
-        Ri = (Sa / (2 * Ai**2)) * (rho * mu * 0.5) ** 0.5
-        Ci = Ai * li / (rho * c**2)
+        Li = rho * li / (2 * Ai_t)
+        Ri = (Sa / (2 * Ai_t**2)) * (rho * mu * 0.5) ** 0.5
+        Ci = Ai_t * li / (rho * c**2)
 
         Lwi = self.opt.Mw / Sa
         Rwi = self.opt.Bw / Sa
@@ -92,44 +98,55 @@ class TransmissionLineSimulatorVowel:
         # -------------------------------------
 
         # Lip radiation, Eq. (2) of Birkholz & Jackel (2004)
-        Lr = (8 * rho) / (3 * math.pi * torch.sqrt(math.pi * Ai[-1]))
-        Rr = (128 * rho * c) / (9 * math.pi**2 * Ai[-1])
+        Lr = (8 * rho) / (3 * math.pi * torch.sqrt(math.pi * Ai_t[-1]))
+        Rr = (128 * rho * c) / (9 * math.pi**2 * Ai_t[-1])
 
         freqs = torch.fft.rfftfreq(
-            len(uin),
+            uin.shape[-1],
             1 / self.SR,
             device=uin.device,
             dtype=Ai.dtype,
         ).clamp(min=1e-8)
-        omega = (2 * math.pi * freqs)[:, None]
+        omega = 2 * math.pi * freqs
         jomega = 1j * omega
 
-        Ri_omega = Ri * torch.sqrt(omega)
-        Za = Ri_omega + Li * jomega
-        Zb1 = Rwi + Lwi * jomega + 1 / (jomega * Cwi)
-        Zb2 = 1 / (jomega * Ci)
+        Ri_omega = Ri[..., None] * torch.sqrt(omega)
+        Za = Ri_omega + Li[..., None] * jomega
+        Zb1 = Rwi[..., None] + Lwi[..., None] * jomega + 1 / (jomega * Cwi[..., None])
+        Zb2 = 1 / (jomega * Ci[..., None])
         Zb = Zb1 * Zb2 / (Zb1 + Zb2)
 
-        Zr = Rr * (jomega[:, 0] * Lr) / (Rr + jomega[:, 0] * Lr)
+        Lr_f = Lr[..., None]
+        Rr_f = Rr[..., None]
+        Zr = Rr_f * (jomega * Lr_f) / (Rr_f + jomega * Lr_f)
 
-        # Section transfer matrices: [frequency, section, 2, 2]
-        Ks = torch.stack(
-            [1 + Za / Zb, -2 * Za - Za**2 / Zb, -1 / Zb, 1 + Za / Zb], dim=-1
-        ).reshape(len(freqs), self.N + 1, 2, 2)
+        k00 = 1 + Za / Zb
+        k01 = -2 * Za - (Za * Za) / Zb
+        k10 = -1 / Zb
 
+        return k00, k01, k10, Zr
+
+    def _transfer_matrices(self, uin, Ai, L):
+        """Build the transfer matrix for each tube section and the lip impedance."""
+        k00, k01, k10, Zr = self._transfer_elements(uin, Ai, L)
+        Ks = torch.stack([k00, k01, k10, k00], dim=-1).transpose(0, -2)
+        Ks = Ks.reshape(*Ks.shape[:-1], 2, 2)
         return Ks, Zr
 
     def step_frame(self, uin, Ai, L=15):
-        """Return one pressure frame, with the same sample count as ``uin``."""
-        Ks, Zr = self._transfer_matrices(uin, Ai, L)
+        """Return one pressure frame (or batch of frames), matching the shape of ``uin``."""
+        k00, k01, k10, Zr = self._transfer_elements(uin, Ai, L)
 
-        K = torch.eye(2, device=uin.device, dtype=Ks.dtype).expand(len(Ks), 2, 2)
-        for i in reversed(range(self.N + 1)):
-            K = K @ Ks[:, i]
+        # Collapse K = K_N @ ... @ K_0 into the 2-vector r = [1, -Zr] @ K.
+        r0 = k00[-1] - Zr * k10[-1]
+        r1 = k01[-1] - Zr * k00[-1]
+        for i in range(self.N - 1, -1, -1):
+            ka, kb, kc = k00[i], k01[i], k10[i]
+            r0, r1 = r0 * ka + r1 * kc, r0 * kb + r1 * ka
 
-        H_tract = Zr / (K[:, 0, 0] - K[:, 1, 0] * Zr)
-        uin_fft = torch.fft.rfft(uin)
-        pout = torch.fft.irfft(uin_fft * H_tract, n=len(uin))
+        H_tract = Zr / r0
+        uin_fft = torch.fft.rfft(uin, dim=-1)
+        pout = torch.fft.irfft(uin_fft * H_tract, n=uin.shape[-1], dim=-1)
 
         return pout
 
@@ -162,21 +179,21 @@ class TransmissionLineSimulatorVowel:
             fft_size = 1 << (frame_length - 1).bit_length()
             uins = F.pad(uins, (0, fft_size - frame_length))
 
-        def process_frame(uin_frame, Ai):
-            return self.step_frame(uin_frame, Ai, *args, **kwargs)
-
-        pout_frames = torch.vmap(process_frame, randomness="same")(uins, Ais)
+        pout_frames = self.step_frame(uins, Ais, *args, **kwargs)
 
         synthesis_window = torch.hann_window(
             frame_length, device=pout_frames.device, dtype=Ais.dtype
         )
         pout_frames = pout_frames[:, :frame_length] * synthesis_window
 
-        pout = pout_frames.new_zeros(out_len)
-        for i in range(num_frames):
-            start = i * hop_length
-            end = start + frame_length
-            pout[start:end] += pout_frames[i]
+        starts = torch.arange(num_frames, device=pout_frames.device) * hop_length
+        indices = (
+            starts[:, None]
+            + torch.arange(frame_length, device=pout_frames.device)[None, :]
+        )
+        pout = pout_frames.new_zeros(out_len).scatter_add(
+            0, indices.reshape(-1), pout_frames.reshape(-1)
+        )
 
         return pout
 
@@ -187,55 +204,80 @@ class TransmissionLineSimulator(TransmissionLineSimulatorVowel):
     _hop_ratio = 8
     _window_input = True
 
-    def consonant_gate(self, u_c, noise, Ai):
-        """Gate turbulence using the volume velocity and area at each constriction."""
+    @staticmethod
+    def lowpass_response(freqs, f_c=2000.0, sr=16000.0):
+        """Frequency response of the 1-pole direct-form lowpass filter."""
+        alpha = 2.0 * math.pi * f_c / sr
+        return alpha / (1.0 - (1.0 - alpha) * torch.exp(-1j * 2.0 * math.pi * freqs / sr))
+
+    @staticmethod
+    def lowpass_filter(x, f_c=2000.0, sr=16000.0):
+        """Direct-form lowpass filter evaluated via zero-padded FFT."""
+        n = x.shape[-1]
+        n_fft = 2 * n
+        freqs = torch.fft.rfftfreq(n_fft, 1.0 / sr, device=x.device, dtype=x.dtype)
+        H_lp = TransmissionLineSimulator.lowpass_response(freqs, f_c=f_c, sr=sr)
+        return torch.fft.irfft(torch.fft.rfft(x, n=n_fft, dim=-1) * H_lp, n=n_fft, dim=-1)[..., :n]
+
+    def consonant_gate(self, u_c, noise, Ai, *, already_lowpassed: bool = False):
+        """Gate turbulence using the lowpass-filtered volume velocity and area at each constriction."""
+        u_lp = u_c if already_lowpassed else self.lowpass_filter(u_c, f_c=2000.0, sr=self.SR)
         rho = self.opt.rho
         mu = self.opt.mu
-        Re2 = 4 * rho**2 / (math.pi * mu**2) * u_c**2 / Ai[:, None]
+        Re2 = 4 * rho**2 / (math.pi * mu**2) * u_lp**2 / Ai[..., None]
 
-        attn = torch.softmax(-Ai, dim=0)[:, None]
+        attn = torch.softmax(-Ai, dim=0)[..., None]
         gate = F.softplus(Re2 - (self.opt.Re_crit / self.opt.u_amp) ** 2)
         return 0.001 * noise * attn * gate
 
     def step_frame(self, uin, Ai, L=15, *, generator=None):
-        """Simulate the pressure from glottal flow and turbulence in one frame."""
-        Ks, Zr = self._transfer_matrices(uin, Ai, L)
-        num_sections = Ks.shape[1]
+        """Simulate the pressure from glottal flow and turbulence for one frame or a batch."""
+        k00, k01, k10, Zr = self._transfer_elements(uin, Ai, L)
+        num_sections = k00.shape[0]
 
-        Ks_fwd = [Ks[:, 0]]
-        Ks_bkwd = [Ks[:, -1]]
+        # Explicit scalar chain + 2-vector backward r_i = [1, -Zr] @ K_bkwd[i].
+        f00s, f01s, f10s, f11s = [k00[0]], [k01[0]], [k10[0]], [k00[0]]
+        r0s = [k00[-1] - Zr * k10[-1]]
+        r1s = [k01[-1] - Zr * k00[-1]]
 
         for i in range(1, num_sections):
-            Ks_fwd.append(Ks[:, i] @ Ks_fwd[-1])
-            Ks_bkwd.append(Ks_bkwd[-1] @ Ks[:, num_sections - 1 - i])
+            ka, kb, kc = k00[i], k01[i], k10[i]
+            p00, p01, p10, p11 = f00s[-1], f01s[-1], f10s[-1], f11s[-1]
+            f00s.append(ka * p00 + kb * p10)
+            f01s.append(ka * p01 + kb * p11)
+            f10s.append(kc * p00 + ka * p10)
+            f11s.append(kc * p01 + ka * p11)
 
-        Ks_fwd = torch.stack(Ks_fwd, dim=1)
-        Ks_bkwd = torch.stack(Ks_bkwd, dim=1)
-        K_tract = Ks_fwd[:, -1]
+            j = num_sections - 1 - i
+            ja, jb, jc = k00[j], k01[j], k10[j]
+            pr0, pr1 = r0s[-1], r1s[-1]
+            r0s.append(pr0 * ja + pr1 * jc)
+            r1s.append(pr0 * jb + pr1 * ja)
 
-        Z1 = -Ks_fwd[..., 0, 1] / Ks_fwd[..., 1, 1]
-        Z2 = (Ks_bkwd[..., 1, 1] * Zr[:, None] - Ks_bkwd[..., 0, 1]) / (
-            Ks_bkwd[..., 0, 0] - Ks_bkwd[..., 1, 0] * Zr[:, None]
-        )
+        f00 = torch.stack(f00s, dim=0)
+        f01 = torch.stack(f01s, dim=0)
+        f10 = torch.stack(f10s, dim=0)
+        f11 = torch.stack(f11s, dim=0)
+        r0 = torch.stack(r0s, dim=0)
+        r1 = torch.stack(r1s, dim=0)
+
+        Z1 = -f01 / f11
+        Z2 = -r1 / r0
 
         # Transfer functions from each section to the lips
-        H_fric = (
-            Zr[:, None]
-            * Z1
-            / ((Ks_bkwd[..., 0, 0] - Ks_bkwd[..., 1, 0] * Zr[:, None]) * (Z1 + Z2))
-        )
+        H_fric = (Zr[None, ...] * Z1) / (r0 * (Z1 + Z2))
 
         # Transfer functions from the glottis to each section
-        H_c = 1 / (Ks_fwd[..., 0, 0] - Ks_fwd[..., 1, 0] * Z2)
-        H_tract = Zr / (K_tract[:, 0, 0] - K_tract[:, 1, 0] * Zr)
+        H_c = 1 / (f00 - f10 * Z2)
+        H_tract = Zr / (f00[-1] - f10[-1] * Zr)
 
-        H_fric, H_c = H_fric.T, H_c.T
+        n_samples = uin.shape[-1]
+        freqs = torch.fft.rfftfreq(n_samples, 1 / self.SR, device=uin.device, dtype=Ai.dtype)
+        H_lp = self.lowpass_response(freqs, f_c=2000.0, sr=self.SR)
+        uin_fft = torch.fft.rfft(uin, dim=-1)
 
-        n_samples = len(uin)
-        uin_fft = torch.fft.rfft(uin)
-
-        # Volume velocity at each constriction
-        u_c = torch.fft.irfft(H_c * uin_fft[None, :], n=n_samples)
+        # Volume velocity at each constriction (apply 2 kHz lowpass directly in frequency domain)
+        u_lp = torch.fft.irfft(H_c * (uin_fft * H_lp)[None, ...], n=n_samples, dim=-1)
 
         # Inject turbulence at the constrictions.
         n_octaves = 5
@@ -251,10 +293,11 @@ class TransmissionLineSimulator(TransmissionLineSimulatorVowel):
             generator=generator,
         )[:n_samples]
 
-        u_n = self.consonant_gate(u_c, noise, Ai)
-        u_n_fft = torch.fft.rfft(u_n)
+        Ai_t = Ai.transpose(0, 1) if Ai.ndim == 2 else Ai
+        u_n = self.consonant_gate(u_lp, noise, Ai_t, already_lowpassed=True)
+        u_n_fft = torch.fft.rfft(u_n, dim=-1)
 
         pout_fft = uin_fft * H_tract + (u_n_fft * H_fric).sum(dim=0)
-        pout = torch.fft.irfft(pout_fft, n=n_samples)
+        pout = torch.fft.irfft(pout_fft, n=n_samples, dim=-1)
 
         return pout

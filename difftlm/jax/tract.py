@@ -74,19 +74,21 @@ class TransmissionLineSimulator:
         self.synthesis_window = jnp.hanning(self.frame_length)
 
     @staticmethod
-    def lowpass_filter(x, f_c=2000.0, sr=16000.0):
-        """Direct-form lowpass filter"""
+    def lowpass_response(freqs, f_c=2000.0, sr=16000.0):
+        """Frequency response of the 1-pole direct-form lowpass filter."""
         alpha = 2.0 * jnp.pi * f_c / sr
+        return alpha / (1.0 - (1.0 - alpha) * jnp.exp(-1j * 2.0 * jnp.pi * freqs / sr))
 
-        def step(y_prev, x_n):
-            y = y_prev + (x_n - y_prev) * alpha
-            return y, y
+    @staticmethod
+    def lowpass_filter(x, f_c=2000.0, sr=16000.0):
+        """Direct-form lowpass filter evaluated via zero-padded FFT."""
+        n = x.shape[-1]
+        n_fft = 2 * n
+        freqs = jnp.fft.rfftfreq(n_fft, 1.0 / sr)
+        H_lp = TransmissionLineSimulator.lowpass_response(freqs, f_c=f_c, sr=sr)
+        return jnp.fft.irfft(jnp.fft.rfft(x, n=n_fft) * H_lp, n=n_fft)[..., :n]
 
-        y0 = jnp.array(0.0, dtype=x.dtype)
-        _, y = jax.lax.scan(step, y0, x)
-        return y
-
-    def consonant_gate(self, u_c, noise, A):
+    def consonant_gate(self, u_c, noise, A, *, already_lowpassed: bool = False):
         """
         u_c: volume velocity at constriction
         noise: noise source
@@ -94,7 +96,7 @@ class TransmissionLineSimulator:
 
         A differentiable gate for consonants
         """
-        u_lp = self.lowpass(u_c, 2000.0, self.SR)
+        u_lp = u_c if already_lowpassed else self.lowpass(u_c, 2000.0, self.SR)
         Re2 = (
             (4.0 * self.opt.rho**2) / (jnp.pi * self.opt.mu**2) * u_lp**2 / A[..., None]
         )
@@ -136,63 +138,70 @@ class TransmissionLineSimulator:
         # -------------------------------------
 
         freqs = jnp.fft.rfftfreq(len(uin), 1.0 / self.SR).clip(min=1e-8)
-        omega = 2.0 * jnp.pi * freqs[..., None]
+        omega = 2.0 * jnp.pi * freqs[None, :]
         jomega = 1j * omega
 
-        Ri_omega = Ri * jnp.sqrt(omega)
+        Ri_omega = Ri[:, None] * jnp.sqrt(omega)
 
-        Za = Ri_omega + Li * jomega
-        Zb1 = Rwi + Lwi * jomega + 1.0 / (jomega * Cwi)
-        Zb2 = 1.0 / (jomega * Ci)
+        Za = Ri_omega + Li[:, None] * jomega
+        Zb1 = Rwi[:, None] + Lwi[:, None] * jomega + 1.0 / (jomega * Cwi[:, None])
+        Zb2 = 1.0 / (jomega * Ci[:, None])
         Zb = Zb1 * Zb2 / (Zb1 + Zb2)
 
-        Zr = Rr * (jomega.squeeze() * Lr) / (Rr + jomega.squeeze() * Lr)
+        jomega_f = jomega[0]
+        Zr = Rr * (jomega_f * Lr) / (Rr + jomega_f * Lr)
 
-        # Build section transfer matrices Ks: [F, N, 2, 2]
-        Ks = jnp.stack(
-            [1.0 + Za / Zb, -2.0 * Za - Za**2 / Zb, -1.0 / Zb, 1.0 + Za / Zb], axis=-1
-        ).reshape(len(omega), -1, 2, 2)
+        # Symmetric T-section transfer matrix entries: [N, F] with k11 == k00.
+        k00 = 1.0 + Za / Zb
+        k01 = -2.0 * Za - (Za * Za) / Zb
+        k10 = -1.0 / Zb
 
-        num_sections = Ks.shape[1]
+        num_sections = k00.shape[0]
 
-        Ks_fwd = [Ks[:, 0]]
-        Ks_bkwd = [Ks[:, -1]]
+        # Explicit scalar chain (fuses in XLA registers without batched matmul launches).
+        # Backward chain only needs the 2-vector r_i = [1, -Zr] @ K_bkwd[i].
+        f00s, f01s, f10s, f11s = [k00[0]], [k01[0]], [k10[0]], [k00[0]]
+        r0s = [k00[-1] - Zr * k10[-1]]
+        r1s = [k01[-1] - Zr * k00[-1]]
 
-        # This for loop is faster than jax.lax.associative_scan, likely because N is small.
         for i in range(1, num_sections):
-            Ks_fwd.append(Ks[:, i] @ Ks_fwd[-1])
-            Ks_bkwd.append(Ks_bkwd[-1] @ Ks[:, num_sections - 1 - i])
+            ka, kb, kc = k00[i], k01[i], k10[i]
+            p00, p01, p10, p11 = f00s[-1], f01s[-1], f10s[-1], f11s[-1]
+            f00s.append(ka * p00 + kb * p10)
+            f01s.append(ka * p01 + kb * p11)
+            f10s.append(kc * p00 + ka * p10)
+            f11s.append(kc * p01 + ka * p11)
 
-        Ks_fwd = jnp.stack(Ks_fwd, axis=1)
-        Ks_bkwd = jnp.stack(Ks_bkwd, axis=1)
+            j = num_sections - 1 - i
+            ja, jb, jc = k00[j], k01[j], k10[j]
+            pr0, pr1 = r0s[-1], r1s[-1]
+            r0s.append(pr0 * ja + pr1 * jc)
+            r1s.append(pr0 * jb + pr1 * ja)
 
-        K_tract = Ks_fwd[:, -1]
+        f00 = jnp.stack(f00s, axis=0)
+        f01 = jnp.stack(f01s, axis=0)
+        f10 = jnp.stack(f10s, axis=0)
+        f11 = jnp.stack(f11s, axis=0)
+        r0 = jnp.stack(r0s, axis=0)
+        r1 = jnp.stack(r1s, axis=0)
 
-        Z1 = -Ks_fwd[..., 0, 1] / Ks_fwd[..., 1, 1]
-        Z2 = (Ks_bkwd[..., 1, 1] * Zr[:, None] - Ks_bkwd[..., 0, 1]) / (
-            Ks_bkwd[..., 0, 0] - Ks_bkwd[..., 1, 0] * Zr[:, None]
-        )
+        Z1 = -f01 / f11
+        Z2 = -r1 / r0
 
         # Transfer functions from section n -> N, for n in 1 ... N
-        H_fric = (
-            Zr[:, None]
-            * Z1
-            / ((Ks_bkwd[..., 0, 0] - Ks_bkwd[..., 1, 0] * Zr[:, None]) * (Z1 + Z2))
-        )
+        H_fric = (Zr[None, :] * Z1) / (r0 * (Z1 + Z2))
 
         # Transfer functions from section 0 -> n, for n in 1 ... N.
-        H_c = 1.0 / (Ks_fwd[..., 0, 0] - Ks_fwd[..., 1, 0] * Z2)
+        H_c = 1.0 / (f00 - f10 * Z2)
 
-        H_tract = Zr / (K_tract[:, 0, 0] - K_tract[:, 1, 0] * Zr)
-
-        H_fric, H_c = H_fric.T, H_c.T
+        H_tract = Zr / (f00[-1] - f10[-1] * Zr)
 
         uin_fft = jnp.fft.rfft(uin)
 
-        # Inject noise
-        u_c = H_c * uin_fft[None, ...]
-        u_c = jnp.fft.irfft(u_c)
-        u_n = self.consonant_gate(u_c, noise, A)
+        # Inject noise (apply 2 kHz lowpass directly in frequency domain)
+        H_lp = self.lowpass_response(freqs, f_c=2000.0, sr=self.SR)
+        u_lp = jnp.fft.irfft(H_c * (uin_fft * H_lp)[None, ...], n=len(uin))
+        u_n = self.consonant_gate(u_lp, noise, A, already_lowpassed=True)
         u_n_fft = jnp.fft.rfft(u_n)
         # ---------------------------------------------------
 
