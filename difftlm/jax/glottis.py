@@ -185,23 +185,25 @@ def lf_pulse(
 
     s = jnp.where(t < te, s_open, s_return)
 
-    #noise = jax.random.normal(key, shape=s.shape) + 1
-
-    res = nf // (2**3)
+    res = max(1, nf // (2**3))
     n_octaves = 5
     beta = 2
+    noise_shape = max(nf, res * (2 ** (n_octaves - 1)))
 
-    noise = generate_fractal_noise(
-        nf,
-        res,
-        n_octaves,
-        2 ** (-0.5 * beta),
-        lacunarity=2,
-        tileable=False,
-        key=key
-    )[:nf] + 1
+    noise = (
+        generate_fractal_noise(
+            noise_shape,
+            res,
+            n_octaves,
+            2 ** (-0.5 * beta),
+            lacunarity=2,
+            tileable=False,
+            key=key,
+        )[:nf]
+        + 1.0
+    )
 
-    s = s + noise * glottis_opening
+    s = s * (1.0 - glottis_opening) + noise * glottis_opening
     s = s * rms
 
     return s
