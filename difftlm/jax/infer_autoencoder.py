@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 from time import perf_counter
+from typing import Literal
 
 from flax import nnx
 from huggingface_hub import hf_hub_download
@@ -30,21 +31,38 @@ from ..viz import save_tract_visualizations
 
 TRACT_LENGTH_CM = 15.5
 
+Language = Literal[
+    "english",
+    "german",
+    "dutch",
+    "french",
+    "spanish",
+    "italian",
+    "portuguese",
+    "polish",
+    "korean",
+    "japanese",
+    "chinese",
+]
 
-def default_checkpoint() -> Path:
-    return Path(__file__).resolve().parents[2] / "weights" / "difftlm-english.safetensors"
+
+def default_checkpoint(language: str = "english") -> Path:
+    return Path(__file__).resolve().parents[2] / "weights" / f"difftlm-{language}.safetensors"
 
 
 def resolve_checkpoint(
     checkpoint: str | Path | None = None,
     *,
+    language: str = "english",
     repo_id: str = "emc348/difftlm",
-    filename: str = "difftlm-english.safetensors",
+    filename: str | None = None,
 ) -> Path:
     """Return a local checkpoint path, downloading from Hugging Face Hub if omitted and not cached locally."""
     if checkpoint is not None:
         return Path(checkpoint)
-    local = default_checkpoint()
+    if filename is None:
+        filename = f"difftlm-{language}.safetensors"
+    local = Path(__file__).resolve().parents[2] / "weights" / filename
     if local.is_file():
         return local
     return Path(hf_hub_download(repo_id=repo_id, filename=filename))
@@ -56,6 +74,8 @@ class InferOptions:
 
     path: Path = Path(__file__).resolve().parents[2] / "assets/jude.wav"
     """Input speech audio file."""
+    language: Language = "english"
+    """Language checkpoint to load from Hugging Face (`emc348/difftlm`) when `--checkpoint` is omitted."""
     checkpoint: Path | None = None
     """Path to a local .safetensors checkpoint (downloads from Hugging Face if omitted)."""
     output: Path = Path(__file__).resolve().parents[2] / "outputs/autoencoder"
@@ -96,11 +116,14 @@ def load_autoencoder(
     N: int = 2,
     n_levels: int = 5,
     prefix: str = "encoder.",
+    language: str = "english",
     repo_id: str = "emc348/difftlm",
-    filename: str = "difftlm-english.safetensors",
+    filename: str | None = None,
 ) -> Wav2VecVocalEncoder:
     """Load Wav2VecVocalEncoder weights from a Flax safetensors checkpoint."""
-    checkpoint_path = resolve_checkpoint(checkpoint, repo_id=repo_id, filename=filename)
+    checkpoint_path = resolve_checkpoint(
+        checkpoint, language=language, repo_id=repo_id, filename=filename
+    )
     encoder = Wav2VecVocalEncoder(
         in_channels=1,
         n_windows=n_windows,
@@ -183,9 +206,11 @@ def reconstruct_utterance(opt: InferOptions | None = None):
     )
     chunk_samples = sim.NF
 
-    checkpoint_path = resolve_checkpoint(opt.checkpoint)
+    checkpoint_path = resolve_checkpoint(opt.checkpoint, language=opt.language)
     print(f"Loading autoencoder from {checkpoint_path}...", flush=True)
-    encoder = load_autoencoder(checkpoint_path, n_windows=sim.n_windows, n_sections=sim.N)
+    encoder = load_autoencoder(
+        checkpoint_path, n_windows=sim.n_windows, n_sections=sim.N, language=opt.language
+    )
 
     key = jax.random.key(opt.seed)
     key, pulse_key = jax.random.split(key)

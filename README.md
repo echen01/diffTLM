@@ -56,17 +56,67 @@ uv run python -m difftlm.jax.fit_sample \
 
 ### Autoencoding speech to vocal-tract geometry (JAX)
 
-Reconstruct an utterance and predict its vocal-tract area trajectory directly in a single forward pass with the pretrained English autoencoder ([`emc348/difftlm`](https://huggingface.co/emc348/difftlm)):
+Reconstruct an utterance and predict its vocal-tract area trajectory directly in a single forward pass with the pretrained multilingual autoencoders ([`emc348/difftlm`](https://huggingface.co/emc348/difftlm)):
 
 ```bash
 uv run python -m difftlm.jax.infer_autoencoder \
     --path assets/jude.wav \
+    --language english \
     --output outputs/jude_autoencoder
 ```
 
-The checkpoint (`difftlm-english.safetensors`) is downloaded automatically from Hugging Face Hub on first run and cached locally. You can also place it at `weights/difftlm-english.safetensors` or pass a local path with `--checkpoint`.
+Pretrained checkpoints are available for all 11 languages via `--language` and are downloaded automatically from Hugging Face Hub on first run (`difftlm-<language>.safetensors`). You can also place them in `weights/` or pass a local file with `--checkpoint`.
 
-The script estimates the base glottal excitation with SwiftF0, encodes the audio in 3-second chunks with `Wav2VecVocalEncoder`, and synthesizes the waveform through the JAX vocal-tract simulator. 
+The script estimates the base glottal excitation with SwiftF0, encodes the audio in 3-second chunks with `Wav2VecVocalEncoder`, and synthesizes the waveform through the JAX vocal-tract simulator.
+
+#### Training or fine-tuning the autoencoder
+
+Train from scratch or fine-tune from a checkpoint (`--from-pretrained <path_or_language>`, accepting a local `.safetensors` path or a language name from `emc348/difftlm`):
+
+```bash
+uv run python -m difftlm.jax.train_autoencoder \
+    --train-dir /path/to/train_audio \
+    --val-dir /path/to/val_audio \
+    --from-pretrained weights/difftlm-english.safetensors \
+    --devices 0 1 2 3 \
+    --batch-size 32 \
+    --output outputs/train_autoencoder
+```
+
+Audio files are discovered recursively and resampled to 16 kHz automatically. Checkpoints are saved as `.safetensors` (`best.safetensors`, `latest.safetensors`, `step_XXXXX.safetensors`) compatible with `infer_autoencoder`.
+
+#### Evaluating WER and CER
+1
+Synthesize a test set and evaluate intelligibility (WER/CER with 95% confidence intervals) using `openai/whisper-large-v3-turbo`:
+
+```bash
+uv run python -m difftlm.jax.eval_autoencoder \
+    --audio-dir /path/to/test_audio \
+    --transcripts /path/to/transcripts.txt \
+    --language spanish \
+    --eval-ground-truth \
+    --output outputs/eval_spanish
+```
+
+Pass `--checkpoint` for a local `.safetensors` file (otherwise `difftlm-<language>.safetensors` is fetched automatically from Hugging Face Hub), or pass `--reconstructed-dir` to score already-reconstructed WAVs directly. Results are written to `metrics.json` and `predictions.jsonl`.
+
+Evaluation of the released checkpoints in [`emc348/difftlm`](https://huggingface.co/emc348/difftlm) (200 clips per language, `openai/whisper-large-v3-turbo`, `num_beams=5`, batch size 1, 95% confidence intervals) alongside Table 3 of the paper:
+
+| Language | GT WER (%) | Paper WER (%) | Released `diffTLM` WER (%) | GT CER (%) | Paper CER (%) | Released `diffTLM` CER (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| English | `3.91 ± 0.84` | `5.30 ± 0.94` | `5.56 ± 1.05` | `2.05 ± 0.70` | `2.82 ± 0.75` | `2.83 ± 0.76` |
+| German | `5.53 ± 0.78` | `12.49 ± 1.54` | `12.19 ± 1.39` | `2.40 ± 0.47` | `7.89 ± 0.74` | `6.87 ± 0.73` |
+| Dutch | `9.24 ± 0.87` | `17.19 ± 1.27` | `16.60 ± 1.38` | `2.59 ± 0.30` | `7.77 ± 0.65` | `6.86 ± 0.66` |
+| French | `4.72 ± 0.79` | `12.91 ± 1.38` | `11.96 ± 1.23` | `2.27 ± 0.59` | `7.69 ± 0.85` | `6.84 ± 0.75` |
+| Spanish | `3.35 ± 0.69` | `9.27 ± 1.25` | `8.13 ± 1.11` | `1.37 ± 0.44` | `4.43 ± 0.59` | `3.79 ± 0.62` |
+| Italian | `9.96 ± 1.18` | `22.01 ± 1.94` | `20.48 ± 2.07` | `2.28 ± 0.32` | `6.98 ± 0.70` | `6.28 ± 0.72` |
+| Portuguese | `6.23 ± 0.79` | `23.30 ± 9.33` | `17.94 ± 2.21` | `2.43 ± 0.44` | `12.68 ± 5.90` | `8.95 ± 1.49` |
+| Polish | `4.14 ± 0.63` | `12.88 ± 1.08` | `12.27 ± 1.05` | `0.98 ± 0.25` | `4.79 ± 0.42` | `4.30 ± 0.39` |
+| Korean | `8.00 ± 2.42` | `19.45 ± 3.49` | `18.14 ± 3.18` | `2.10 ± 0.79` | `6.05 ± 1.25` | `6.11 ± 1.23` |
+| Chinese\* | — | — | — | `13.54 ± 3.63` | `30.11 ± 13.00` | `70.24 ± 50.15` |
+| Japanese | — | — | — | `6.89 ± 1.19` | `11.88 ± 1.57` | `10.33 ± 1.51` |
+
+\* Under `num_beams=5`, Whisper enters 222–359 character repetition/hallucination loops on 3/200 short AISHELL-3 clips (`SSB00120107`, `SSB12390278`, `SSB18780343`); excluding those 3 looping clips gives `27.10 ± 4.52%` CER (`197/200`), and greedy decoding (`--num-beams 1`, 0 loops) gives `29.71 ± 4.39%` CER (`200/200`). 
 
 ### Reconstructing MRI from speech (PyTorch)
 

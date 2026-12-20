@@ -66,7 +66,7 @@ class EvalOptions:
     language: str = "english"
     """Whisper language name (e.g. english, german, spanish, french, korean, japanese, chinese)."""
     checkpoint: Path | None = None
-    """Local .safetensors checkpoint (downloads pretrained English checkpoint from HF Hub if omitted)."""
+    """Local .safetensors checkpoint (downloads `difftlm-<language>.safetensors` from HF Hub if omitted)."""
     output: Path = Path("outputs/eval_autoencoder")
     """Output directory for metrics.json, predictions.jsonl, and reconstructed audio."""
     eval_ground_truth: bool = False
@@ -231,6 +231,7 @@ def synthesize_dataset(
     audio_paths: list[Path],
     *,
     checkpoint: Path | None,
+    language: str,
     sr: int,
     chunk_seconds: float,
     batch_size: int,
@@ -245,9 +246,11 @@ def synthesize_dataset(
     fixed_L = jnp.asarray(TRACT_LENGTH_CM, dtype=jnp.float32)
     t_dst = jnp.linspace(0.0, 1.0, chunk_samples)
 
-    checkpoint_path = resolve_checkpoint(checkpoint)
+    checkpoint_path = resolve_checkpoint(checkpoint, language=language)
     print(f"Loading autoencoder from {checkpoint_path}...", flush=True)
-    encoder = load_autoencoder(checkpoint_path, n_windows=sim.n_windows, n_sections=sim.N)
+    encoder = load_autoencoder(
+        checkpoint_path, n_windows=sim.n_windows, n_sections=sim.N, language=language
+    )
 
     @nnx.jit
     def infer_batch(model, x_b, u_b, keys_b):
@@ -479,6 +482,7 @@ def evaluate_autoencoder(opt: EvalOptions | None = None) -> dict:
         reconstructed_audio = synthesize_dataset(
             [gt_files[s] for s in stems],
             checkpoint=opt.checkpoint,
+            language=opt.language,
             sr=opt.SR,
             chunk_seconds=opt.chunk_seconds,
             batch_size=opt.batch_size,

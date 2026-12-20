@@ -2,12 +2,12 @@
 
 Supports single-GPU and multi-GPU data-parallel training.
 
-Run from the repository directory (fine-tuning from the pretrained English checkpoint):
+Run from the repository directory (fine-tuning from a pretrained checkpoint):
 
     uv run python -m difftlm.jax.train_autoencoder \
         --train-dir /path/to/train_audio \
         --val-dir /path/to/val_audio \
-        --from-pretrained \
+        --from-pretrained weights/difftlm-english.safetensors \
         --devices 0 1 2 3 \
         --batch-size 32 \
         --output outputs/train_autoencoder
@@ -24,6 +24,8 @@ from pathlib import Path
 import threading
 from time import perf_counter
 
+from typing import get_args
+
 from flax import nnx
 import jax
 import jax.numpy as jnp
@@ -38,6 +40,7 @@ import tyro
 
 from .glottis import lf_pulse
 from .infer_autoencoder import (
+    Language,
     TRACT_LENGTH_CM,
     _path_to_key,
     load_autoencoder,
@@ -61,10 +64,8 @@ class TrainOptions:
     """Optional directory of validation audio files (searched recursively)."""
     output: Path = Path("outputs/train_autoencoder")
     """Output directory for checkpoints, config, and training logs."""
-    init_checkpoint: Path | None = None
-    """Optional local .safetensors checkpoint to fine-tune from."""
-    from_pretrained: bool = False
-    """Initialize from the pretrained English Hugging Face checkpoint when init_checkpoint is omitted."""
+    from_pretrained: str | None = None
+    """Optional checkpoint to fine-tune from: a local .safetensors path or a language name (e.g. 'english') from emc348/difftlm."""
     devices: tuple[int, ...] | None = None
     """Device indices to train on, e.g. `--devices 0` or `--devices 0 1 2 3` (uses all visible devices if omitted)."""
     steps: int = 6000
@@ -330,10 +331,13 @@ def train_autoencoder(opt: TrainOptions | None = None) -> Path:
     chunk_samples = sim.NF
 
     init_ckpt_path: Path | None = None
-    if opt.init_checkpoint is not None:
-        init_ckpt_path = opt.init_checkpoint
-    elif opt.from_pretrained:
-        init_ckpt_path = resolve_checkpoint(None)
+    if opt.from_pretrained is not None:
+        if opt.from_pretrained in get_args(Language):
+            init_ckpt_path = resolve_checkpoint(None, language=opt.from_pretrained)
+        else:
+            init_ckpt_path = Path(opt.from_pretrained)
+            if not init_ckpt_path.is_file():
+                raise FileNotFoundError(f"Pretrained checkpoint not found: {init_ckpt_path}")
 
     if init_ckpt_path is not None:
         print(f"Initializing encoder from {init_ckpt_path}...", flush=True)
