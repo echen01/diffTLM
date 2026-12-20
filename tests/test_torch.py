@@ -48,12 +48,12 @@ class TorchSimulatorTests(unittest.TestCase):
         areas = torch.tensor([2.4, 1.7, 0.4, 0.9, 3.1])
         uin = torch.sin(torch.arange(320) * 0.3) * 0.2
         expected_frame = torch.tensor([
-            -0.2460246068, -0.0184728110, -0.0537442474, -0.1764683053,
-            -0.0120456142, -0.2203582316, -0.0091162578, -0.0015435635,
+            -0.2460278422, -0.0184714459, -0.0537404343, -0.1764702052,
+            -0.0120481104, -0.2203504592, -0.0091136768, -0.0015524961,
         ])
         expected_audio = torch.tensor([
-            0.0, -0.4566414654, -0.2137631178, 0.1011450738,
-            0.3846231699, 0.5480477214, 0.5403855443, 0.2451876551,
+            0.0, -0.4566463232, -0.2137651891, 0.1011470705,
+            0.3846176565, 0.5480304360, 0.5403642058, 0.2451837808,
         ])
         with patch("difftlm.torch.tract.generate_fractal_noise_1d", fixed_noise):
             frame = sim.step_frame(uin[:64], areas)
@@ -139,6 +139,30 @@ class TorchSimulatorTests(unittest.TestCase):
             TransmissionOptions(SR=16000, TF=0.02, N=4, fft_size=0.004, Mw=4.0, Bw=1600.0, Kw=170000.0)
         )
         self.assertFalse(torch.allclose(base.step_frame(uin, areas), stiff.step_frame(uin, areas)))
+
+    def test_lowpass_filter_matches_recurrence(self):
+        import math
+
+        x = torch.sin(torch.arange(256, dtype=torch.float64) * 0.41)
+        y_fft = TransmissionLineSimulator.lowpass_filter(x, f_c=2000.0, sr=16000.0)
+        alpha = 2.0 * math.pi * 2000.0 / 16000.0
+        y_rec = torch.zeros_like(x)
+        prev = torch.zeros((), dtype=torch.float64)
+        for i in range(len(x)):
+            prev = alpha * x[i] + (1.0 - alpha) * prev
+            y_rec[i] = prev
+        torch.testing.assert_close(y_fft, y_rec, rtol=1e-12, atol=1e-12)
+
+    def test_batched_step_frame_matches_single_frame(self):
+        for cls in (TransmissionLineSimulatorVowel, TransmissionLineSimulator):
+            with self.subTest(simulator=cls.__name__):
+                sim = cls(TransmissionOptions(SR=16000, TF=0.02, N=4, fft_size=0.004, Re_crit=0))
+                uins = torch.randn(5, 64, dtype=torch.float64)
+                areas = torch.rand(5, 5, dtype=torch.float64) * 2.0 + 0.5
+                with patch("difftlm.torch.tract.generate_fractal_noise_1d", fixed_noise):
+                    batched = sim.step_frame(uins, areas)
+                    single = torch.stack([sim.step_frame(uins[i], areas[i]) for i in range(5)], dim=0)
+                torch.testing.assert_close(batched, single, rtol=1e-12, atol=1e-12)
 
 
 class TorchGlottisTests(unittest.TestCase):

@@ -10,10 +10,12 @@ dependencies = [
     "huggingface-hub>=2.4.0",
     "imageio-ffmpeg>=0.6.0",
     "jax[cuda13]>=0.10.1",
+    "jiwer>=4.0.0",
     "librosa>=0.11.0",
     "matplotlib>=3.11.2",
     "ninja>=1.11.1",
     "numpy",
+    "opencc-python-reimplemented>=0.1.7",
     "optax>=0.2.8",
     "orbax>=0.1.9",
     "packaging>=24.0",
@@ -27,6 +29,7 @@ dependencies = [
     "torch>=2.11.0",
     "torchaudio>=2.11.0",
     "tqdm>=4.70.1",
+    "transformers>=5.27.1",
     "tyro>=1.0.13",
 ]
 

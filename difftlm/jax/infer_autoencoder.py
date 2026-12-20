@@ -28,6 +28,9 @@ from .wav2vec import Wav2VecVocalEncoder
 from ..viz import save_tract_visualizations
 
 
+TRACT_LENGTH_CM = 15.5
+
+
 def default_checkpoint() -> Path:
     return Path(__file__).resolve().parents[2] / "weights" / "difftlm-english.safetensors"
 
@@ -194,9 +197,10 @@ def reconstruct_utterance(opt: InferOptions | None = None):
     @nnx.jit
     def infer_chunk(model, x_chunk, uin_chunk, chunk_key):
         noise_key, sim_key = jax.random.split(chunk_key)
-        areas, glottis_opening, _, rms_pred, s0, tract_length = model(x_chunk[None, :])
+        # Pretrained checkpoints were trained with a fixed 15.5 cm tract length.
+        areas, glottis_opening, _, rms_pred, s0, _ = model(x_chunk[None, :])
         areas = areas[0]
-        tract_length = tract_length[0]
+        tract_length = jnp.asarray(TRACT_LENGTH_CM, dtype=areas.dtype)
         s0 = s0[0, 0]
 
         glottis_up = jnp.interp(
@@ -304,7 +308,7 @@ def reconstruct_utterance(opt: InferOptions | None = None):
 
     print(
         f"Saved reconstruction to {opt.output} "
-        f"(predicted L={mean_length:.2f} cm, s0={np.mean(s0_values):.2f})"
+        f"(L={mean_length:.2f} cm, s0={np.mean(s0_values):.2f})"
     )
     return reconstructed_norm, all_areas, mean_length
 
