@@ -1,4 +1,4 @@
-"""PyTorch port of the one-dimensional Perlin noise helpers in vocal-tts."""
+"""PyTorch port of the one-dimensional Perlin noise helpers."""
 
 import numpy as np
 import torch
@@ -24,10 +24,13 @@ def generate_perlin_noise_1d(
     dtype = dtype or torch.get_default_dtype()
     x = torch.arange(shape, device=device, dtype=dtype) * (res / shape)
     if isinstance(generator, np.random.RandomState):
-        gradients = torch.as_tensor(2 * generator.random_sample(res + 1) - 1,
-                                    device=device, dtype=dtype)
+        gradients = torch.as_tensor(
+            2 * generator.random_sample(res + 1) - 1, device=device, dtype=dtype
+        )
     else:
-        gradients = 2 * torch.rand(res + 1, device=device, dtype=dtype, generator=generator) - 1
+        gradients = (
+            2 * torch.rand(res + 1, device=device, dtype=dtype, generator=generator) - 1
+        )
     cell = x.floor().long()
     t = x - cell
     if tileable:
@@ -52,7 +55,7 @@ def generate_fractal_noise_1d(
     dtype=None,
     generator=None,
 ):
-    """Sum octaves of Perlin noise, following vocal-tts' sampling convention."""
+    """Sum octaves of Perlin noise."""
     if octaves < 1:
         raise ValueError("octaves must be positive")
     noise = torch.zeros(shape, device=device, dtype=dtype)

@@ -1,7 +1,7 @@
-"""PyTorch transmission-line simulators ported from vocal-tts/tlm.py.
+"""PyTorch transmission-line simulators.
 
 ``step_frame`` simulates a single frame. ``rollout`` uses overlap-add.
-Areas have shape ``(N + 1,)`` per frame, in cm^2, as in vocal-tts. This differs
+Areas have shape ``(N + 1,)`` per frame, in cm^2. This differs
 from the area convention and options used by the JAX simulator in ``difftlm.jax.tract``.
 """
 
@@ -60,7 +60,9 @@ class TransmissionLineSimulatorVowel:
         self.hop_length = self.frame_length // self._hop_ratio
 
         if self.N < 1 or self.hop_length < 1:
-            raise ValueError("N must be positive and the frame must span at least one hop")
+            raise ValueError(
+                "N must be positive and the frame must span at least one hop"
+            )
         self.n_windows = max(0, (self.NF - self.frame_length) // self.hop_length + 1)
 
     @staticmethod
@@ -74,7 +76,9 @@ class TransmissionLineSimulatorVowel:
             or uin.shape[-1] == 0
             or Ai.shape != (*uin.shape[:-1], self.N + 1)
         ):
-            raise ValueError("expected a nonempty 1-D or 2-D input and matching (..., N + 1) areas")
+            raise ValueError(
+                "expected a nonempty 1-D or 2-D input and matching (..., N + 1) areas"
+            )
 
         Ai_t = Ai.transpose(0, 1) if Ai.ndim == 2 else Ai
 
@@ -208,7 +212,9 @@ class TransmissionLineSimulator(TransmissionLineSimulatorVowel):
     def lowpass_response(freqs, f_c=2000.0, sr=16000.0):
         """Frequency response of the 1-pole direct-form lowpass filter."""
         alpha = 2.0 * math.pi * f_c / sr
-        return alpha / (1.0 - (1.0 - alpha) * torch.exp(-1j * 2.0 * math.pi * freqs / sr))
+        return alpha / (
+            1.0 - (1.0 - alpha) * torch.exp(-1j * 2.0 * math.pi * freqs / sr)
+        )
 
     @staticmethod
     def lowpass_filter(x, f_c=2000.0, sr=16000.0):
@@ -217,11 +223,17 @@ class TransmissionLineSimulator(TransmissionLineSimulatorVowel):
         n_fft = 2 * n
         freqs = torch.fft.rfftfreq(n_fft, 1.0 / sr, device=x.device, dtype=x.dtype)
         H_lp = TransmissionLineSimulator.lowpass_response(freqs, f_c=f_c, sr=sr)
-        return torch.fft.irfft(torch.fft.rfft(x, n=n_fft, dim=-1) * H_lp, n=n_fft, dim=-1)[..., :n]
+        return torch.fft.irfft(
+            torch.fft.rfft(x, n=n_fft, dim=-1) * H_lp, n=n_fft, dim=-1
+        )[..., :n]
 
     def consonant_gate(self, u_c, noise, Ai, *, already_lowpassed: bool = False):
         """Gate turbulence using the lowpass-filtered volume velocity and area at each constriction."""
-        u_lp = u_c if already_lowpassed else self.lowpass_filter(u_c, f_c=2000.0, sr=self.SR)
+        u_lp = (
+            u_c
+            if already_lowpassed
+            else self.lowpass_filter(u_c, f_c=2000.0, sr=self.SR)
+        )
         rho = self.opt.rho
         mu = self.opt.mu
         Re2 = 4 * rho**2 / (math.pi * mu**2) * u_lp**2 / Ai[..., None]
@@ -272,7 +284,9 @@ class TransmissionLineSimulator(TransmissionLineSimulatorVowel):
         H_tract = Zr / (f00[-1] - f10[-1] * Zr)
 
         n_samples = uin.shape[-1]
-        freqs = torch.fft.rfftfreq(n_samples, 1 / self.SR, device=uin.device, dtype=Ai.dtype)
+        freqs = torch.fft.rfftfreq(
+            n_samples, 1 / self.SR, device=uin.device, dtype=Ai.dtype
+        )
         H_lp = self.lowpass_response(freqs, f_c=2000.0, sr=self.SR)
         uin_fft = torch.fft.rfft(uin, dim=-1)
 

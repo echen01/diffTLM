@@ -1,4 +1,4 @@
-"""Differentiable PyTorch port of vocal-tts' time-varying LF glottal pulse.
+"""Time-varying LF glottal pulse.
 
 The scalar LF parameter solvers follow VocalTractLab's LfPulse.cpp. Pulse
 samples, interpolation, and aspiration noise stay in PyTorch.
@@ -33,11 +33,13 @@ def get_alpha(tp, te, ta, epsilon):
     sin_wte = math.sin(w * te)
     cos_wte = math.cos(w * te)
     X = (
-        sin_wte * math.exp(epsilon * te)
+        sin_wte
+        * math.exp(epsilon * te)
         * (-math.exp(-epsilon) / epsilon - math.exp(-epsilon))
     ) / (epsilon * ta)
     Y = (
-        sin_wte * math.exp(epsilon * te)
+        sin_wte
+        * math.exp(epsilon * te)
         * (-math.exp(-epsilon * te) / epsilon - te * math.exp(-epsilon))
     ) / (epsilon * ta)
 
@@ -70,8 +72,7 @@ def get_alpha(tp, te, ta, epsilon):
 def get_B(tp, alpha):
     w = math.pi / tp
     denominator = (
-        math.exp(alpha * tp)
-        * (alpha * math.sin(w * tp) - w * math.cos(w * tp)) + w
+        math.exp(alpha * tp) * (alpha * math.sin(w * tp) - w * math.cos(w * tp)) + w
     ) / (w * w + alpha * alpha)
     return 1 / denominator
 
@@ -112,10 +113,7 @@ def lf_pulse(
     Controls are nonempty 1-D sequences, interpolated independently. The output
     follows the pitch tensor's device and floating dtype and supports gradients
     through all three controls. OQ, SQ, and TL are scalar shape parameters.
-    Flutter and the voiced/noise crossfade match vocal-tts' ``lf_pulse_np``;
-    set ``flutter=False`` to use the supplied pitch without modulation.
-    As in that implementation, derivative mode returns the unscaled LF
-    derivative without aspiration noise or amplitude modulation.
+
     """
     nf = int(nf)
     if nf < 1 or sr <= 0:
@@ -156,12 +154,16 @@ def lf_pulse(
         s_return = c1 * (torch.exp(-epsilon * return_time) - c2)
         return torch.where(t < te, s_open, s_return)
 
-    s_open = B * (
-        torch.exp(alpha * t) * (alpha * torch.sin(w * t) - w * torch.cos(w * t)) + w
-    ) / (w * w + alpha * alpha)
-    u1_te = B * (
-        math.exp(alpha * te) * (alpha * math.sin(w * te) - w * math.cos(w * te)) + w
-    ) / (w * w + alpha * alpha)
+    s_open = (
+        B
+        * (torch.exp(alpha * t) * (alpha * torch.sin(w * t) - w * torch.cos(w * t)) + w)
+        / (w * w + alpha * alpha)
+    )
+    u1_te = (
+        B
+        * (math.exp(alpha * te) * (alpha * math.sin(w * te) - w * math.cos(w * te)) + w)
+        / (w * w + alpha * alpha)
+    )
     s_return = u1_te + c1 * (
         -torch.expm1(-epsilon * return_time) / epsilon - return_time * c2
     )
@@ -169,7 +171,12 @@ def lf_pulse(
 
     res = max(1, nf // 8)
     noise = generate_fractal_noise_1d(
-        max(nf, res * 16), res, octaves=5, persistence=0.5,
-        device=s.device, dtype=s.dtype, generator=generator,
+        max(nf, res * 16),
+        res,
+        octaves=5,
+        persistence=0.5,
+        device=s.device,
+        dtype=s.dtype,
+        generator=generator,
     )[:nf]
     return (s * (1 - glottis_opening) + noise * glottis_opening) * rms
